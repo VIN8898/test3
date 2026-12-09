@@ -56,8 +56,8 @@ jobs:
                   applicationId 'com.custom.privatespacetile'
                   minSdk 31
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '1.1'
               }
 
               buildTypes {
@@ -97,9 +97,10 @@ jobs:
           package com.custom.privatespacetile;
 
           import android.app.PendingIntent;
-          import android.content.ComponentName;
           import android.content.Intent;
           import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.provider.Settings;
           import android.service.quicksettings.Tile;
           import android.service.quicksettings.TileService;
@@ -120,52 +121,40 @@ jobs:
               public void onClick() {
                   super.onClick();
 
-                  // 1. 尝试直接拉起原生私人空间验证页
-                  Intent directIntent = new Intent();
-                  directIntent.setComponent(new ComponentName(
-                          "com.android.settings",
-                          "com.android.settings.privatespace.PrivateSpaceAuthenticationActivity"
-                  ));
-                  directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  new Thread(() -> {
+                      boolean launchedByRoot = false;
+                      try {
+                          Process p = Runtime.getRuntime().exec(new String[]{
+                                  "su", "-c",
+                                  "cmd statusbar collapse; am start -n com.android.settings/.privatespace.PrivateSpaceAuthenticationActivity"
+                          });
+                          if (p.waitFor() == 0) {
+                              launchedByRoot = true;
+                          }
+                      } catch (Throwable ignored) {}
 
-                  if (tryLaunch(directIntent)) {
-                      return;
-                  }
-
-                  // 2. 若权限受限，尝试在有临时 Root 时通过 su 拉起
-                  try {
-                      Process p = Runtime.getRuntime().exec(new String[]{
-                              "su", "-c",
-                              "am start -n com.android.settings/.privatespace.PrivateSpaceAuthenticationActivity"
-                      });
-                      if (p.waitFor() == 0) {
-                          return;
+                      if (!launchedByRoot) {
+                          new Handler(Looper.getMainLooper()).post(this::launchPrivacyFallback);
                       }
-                  } catch (Throwable ignored) {}
-
-                  // 3. 无 Root 兜底：直接打开隐私权设置页
-                  Intent fallback = new Intent(Settings.ACTION_PRIVACY_SETTINGS);
-                  fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                  tryLaunch(fallback);
+                  }).start();
               }
 
-              private boolean tryLaunch(Intent intent) {
+              private void launchPrivacyFallback() {
+                  Intent fallback = new Intent(Settings.ACTION_PRIVACY_SETTINGS);
+                  fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                   try {
                       if (Build.VERSION.SDK_INT >= 34) {
                           PendingIntent pi = PendingIntent.getActivity(
                                   this,
                                   0,
-                                  intent,
+                                  fallback,
                                   PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
                           );
                           startActivityAndCollapse(pi);
                       } else {
-                          startActivityAndCollapse(intent);
+                          startActivityAndCollapse(fallback);
                       }
-                      return true;
-                  } catch (Throwable t) {
-                      return false;
-                  }
+                  } catch (Throwable ignored) {}
               }
           }
           EOF
