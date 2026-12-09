@@ -56,8 +56,8 @@ jobs:
                   applicationId 'com.custom.privatespacetile'
                   minSdk 31
                   targetSdk 34
-                  versionCode 2
-                  versionName '1.1'
+                  versionCode 3
+                  versionName '1.2'
               }
 
               buildTypes {
@@ -122,18 +122,19 @@ jobs:
                   super.onClick();
 
                   new Thread(() -> {
-                      boolean launchedByRoot = false;
+                      boolean ok = false;
                       try {
-                          Process p = Runtime.getRuntime().exec(new String[]{
-                                  "su", "-c",
-                                  "cmd statusbar collapse; am start -n com.android.settings/.privatespace.PrivateSpaceAuthenticationActivity"
-                          });
+                          String apkPath = getApplicationInfo().sourceDir;
+                          String cmd = "cmd statusbar collapse; "
+                                  + "CLASSPATH=" + apkPath
+                                  + " app_process / com.custom.privatespacetile.RootUnlocker";
+                          Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
                           if (p.waitFor() == 0) {
-                              launchedByRoot = true;
+                              ok = true;
                           }
                       } catch (Throwable ignored) {}
 
-                      if (!launchedByRoot) {
+                      if (!ok) {
                           new Handler(Looper.getMainLooper()).post(this::launchPrivacyFallback);
                       }
                   }).start();
@@ -155,6 +156,64 @@ jobs:
                           startActivityAndCollapse(fallback);
                       }
                   } catch (Throwable ignored) {}
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/custom/privatespacetile/RootUnlocker.java
+          package com.custom.privatespacetile;
+
+          import android.os.IBinder;
+          import java.lang.reflect.Field;
+          import java.lang.reflect.Method;
+          import java.util.List;
+
+          public class RootUnlocker {
+              public static void main(String[] args) {
+                  try {
+                      Class<?> sm = Class.forName("android.os.ServiceManager");
+                      IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "user");
+                      Class<?> stub = Class.forName("android.os.IUserManager$Stub");
+                      Object um = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+
+                      List<?> profiles = (List<?>) um.getClass()
+                              .getMethod("getProfiles", int.class, boolean.class)
+                              .invoke(um, 0, false);
+
+                      int privateUserId = -1;
+                      if (profiles != null) {
+                          for (Object info : profiles) {
+                              Field typeField = info.getClass().getField("userType");
+                              String userType = (String) typeField.get(info);
+                              if ("android.os.usertype.profile.PRIVATE".equals(userType)) {
+                                  privateUserId = info.getClass().getField("id").getInt(info);
+                                  break;
+                              }
+                          }
+                      }
+
+                      if (privateUserId < 0) {
+                          System.exit(1);
+                          return;
+                      }
+
+                      boolean isQuiet = (Boolean) um.getClass()
+                              .getMethod("isQuietModeEnabled", int.class)
+                              .invoke(um, privateUserId);
+
+                      boolean targetQuiet = !isQuiet;
+                      for (Method m : um.getClass().getMethods()) {
+                          if ("requestQuietModeEnabled".equals(m.getName()) && m.getParameterCount() == 5) {
+                              m.invoke(um, "android", targetQuiet, privateUserId, null, 0);
+                              System.exit(0);
+                              return;
+                          }
+                      }
+                      System.exit(2);
+                  } catch (Throwable t) {
+                      t.printStackTrace();
+                      System.exit(3);
+                  }
               }
           }
           EOF
